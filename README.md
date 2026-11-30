@@ -33,9 +33,11 @@ trial. A license always overrides the trial edition.
 ## Documentation
 
 - Documentation: <https://bichon.rustmailer.com/docs>
-- Licensing and editions: <https://bichon.rustmailer.com/docs/licensing>
-- Pro: <https://bichon.rustmailer.com/docs/pro>
-- Enterprise: <https://bichon.rustmailer.com/docs/enterprise>
+- Editions and feature comparison: <https://bichon.rustmailer.com/docs/editions>
+- Licensing: <https://bichon.rustmailer.com/docs/licensing>
+
+The Pro and Enterprise feature pages are grouped in the same documentation sidebar,
+starting from the Editions page.
 
 ## Issues
 
