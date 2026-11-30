@@ -1,1 +1,54 @@
-# bichon-pro-release
+# Bichon Pro / Enterprise releases
+
+This repository hosts the release binaries for **Bichon Pro** and **Bichon Enterprise**.
+The source code is private; only build artifacts and checksums are published here.
+
+## Downloads
+
+Every release attaches:
+
+- `bichon-pro-<version>-<platform>.tar.gz` / `.zip`
+- `bichon-enterprise-<version>-<platform>.tar.gz` / `.zip`
+- `SHA256SUMS.txt`
+
+Platforms: Linux x86_64 (glibc and musl), Linux aarch64, macOS x86_64 / aarch64 and
+Windows x86_64.
+
+Verify the download before running it:
+
+```bash
+# Linux / macOS
+sha256sum -c SHA256SUMS.txt
+```
+
+```powershell
+# Windows (compare with the matching line in SHA256SUMS.txt)
+Get-FileHash .\bichon-pro-<version>-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+```
+
+Both binaries are built from the same source and differ only in the edition a fresh
+trial unlocks: `bichon-pro` starts a Pro trial, `bichon-enterprise` starts an Enterprise
+trial. A license always overrides the trial edition.
+
+## Documentation
+
+- Documentation: <https://bichon.rustmailer.com/docs>
+- Licensing and editions: <https://bichon.rustmailer.com/docs/licensing>
+- Pro: <https://bichon.rustmailer.com/docs/pro>
+- Enterprise: <https://bichon.rustmailer.com/docs/enterprise>
+
+## Issues
+
+This repository is for downloads only and does not track issues.
+
+Please report bugs and feature requests in the community repository:
+<https://github.com/rustmailer/bichon/issues>
+
+Do not paste license keys, machine IDs, customer mailboxes or other private data into a
+public issue. For security reports, email <rustmailer.git@gmail.com> instead of opening a
+public issue.
+
+## License
+
+Bichon Pro and Bichon Enterprise are commercial editions. See the licensing
+documentation for trial, license and update terms.
