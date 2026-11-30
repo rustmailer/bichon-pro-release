@@ -224,3 +224,12 @@ jobs:
           body: |
             Bichon Pro / Enterprise ${{ inputs.version }} release binaries.
           files: artifacts/*
+
+  docker:
+    name: Build and Push Docker Images
+    needs: [build, release]
+    uses: ./.github/workflows/docker.yml
+    with:
+      version: ${{ inputs.version }}
+      pro_ref: ${{ inputs.ref }}
+    secrets: inherit
