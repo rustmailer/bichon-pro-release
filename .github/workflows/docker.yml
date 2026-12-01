@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       version:
-        description: 'Release version to package (must already exist in both release repos)'
+        description: 'Release version to package (must already exist in the Pro release repo)'
         required: true
         type: string
       pro_ref:
@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version to package (must already exist in both release repos)'
+        description: 'Release version to package (must already exist in the Pro release repo)'
         required: true
       pro_ref:
         description: 'Commit SHA or branch in rustmailer/bichon-pro (for the Dockerfiles)'
@@ -59,17 +59,11 @@ jobs:
           mkdir -p pro-assets
           gh release download "${{ inputs.version }}" \
             --repo "${{ github.repository }}" \
-            --pattern 'bichon-*-unknown-linux-gnu.tar.gz' \
+            --pattern 'bichon-pro-*-unknown-linux-gnu.tar.gz' \
+            --pattern 'bichon-enterprise-*-unknown-linux-gnu.tar.gz' \
+            --pattern 'bichon-tools-*-unknown-linux-gnu.tar.gz' \
             --dir pro-assets \
             --clobber
-
-      - name: Download community tools (admin / cli / licenses)
-        run: |
-          mkdir -p community
-          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
-            curl -fsSL -o "community/bichon-server-${{ inputs.version }}-${target}.tar.gz" \
-              "https://github.com/rustmailer/bichon/releases/download/${{ inputs.version }}/bichon-server-${{ inputs.version }}-${target}.tar.gz"
-          done
 
       - name: Stage binaries for both architectures
         shell: bash
@@ -80,14 +74,10 @@ jobs:
           stage_arch() {
             arch="$1"
             target="$2"
-            mkdir -p "docker/${arch}" "tmp/${arch}"
+            mkdir -p "docker/${arch}"
             tar -xzf "pro-assets/bichon-pro-${VERSION}-${target}.tar.gz" -C "docker/${arch}"
             tar -xzf "pro-assets/bichon-enterprise-${VERSION}-${target}.tar.gz" -C "docker/${arch}"
-            tar -xzf "community/bichon-server-${VERSION}-${target}.tar.gz" -C "tmp/${arch}"
-            cp "tmp/${arch}/bichon-admin" "docker/${arch}/"
-            cp "tmp/${arch}/bichon-cli" "docker/${arch}/"
-            mkdir -p "docker/${arch}/third-party-licenses"
-            cp -a "tmp/${arch}/third-party-licenses/." "docker/${arch}/third-party-licenses/"
+            tar -xzf "pro-assets/bichon-tools-${VERSION}-${target}.tar.gz" -C "docker/${arch}"
             test -x "docker/${arch}/bichon-pro"
             test -x "docker/${arch}/bichon-enterprise"
             test -x "docker/${arch}/bichon-admin"

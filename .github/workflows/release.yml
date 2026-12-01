@@ -74,7 +74,10 @@ jobs:
           git submodule update --init bichon-vendor
           git -C bichon-vendor log -1 --oneline
 
-      - name: Verify versions
+      # Pro owns its own release version. The embedded community core is
+      # whatever commit bichon-vendor points at; it is printed for the record
+      # but is not required to share the Pro version number.
+      - name: Verify release version
         shell: bash
         run: |
           TAG_VERSION="${{ inputs.version }}"
@@ -83,10 +86,10 @@ jobs:
 
           echo "release:   $TAG_VERSION"
           echo "pro:       $CARGO_VERSION"
-          echo "community: $CORE_VERSION"
+          echo "community: $CORE_VERSION (embedded core, informational)"
 
-          if [ "$TAG_VERSION" != "$CARGO_VERSION" ] || [ "$CARGO_VERSION" != "$CORE_VERSION" ]; then
-            echo "::error::Version mismatch"
+          if [ "$TAG_VERSION" != "$CARGO_VERSION" ]; then
+            echo "::error::Version mismatch: release input ($TAG_VERSION) does not match Cargo.toml ($CARGO_VERSION)"
             exit 1
           fi
 
@@ -149,12 +152,38 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto }}
         run: cargo build --release --target ${{ matrix.target }} -p bichon-pro-server --bins
 
+      # The Docker images ship administrative tools next to the server. Build
+      # them here, from this same checkout, so a release never depends on the
+      # community release of the same version existing first.
+      - name: Build admin and CLI tools (Docker targets only)
+        if: matrix.target == 'x86_64-unknown-linux-gnu' || matrix.target == 'aarch64-unknown-linux-gnu'
+        shell: bash
+        env:
+          # Keep the vendored workspace's output in the same target directory
+          # so the build cache is reused and upload-artifact can find it.
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto }}
+        run: |
+          set -euo pipefail
+          # Pro's own admin binary adds the audit replayer and the restore
+          # drill on top of the community admin library.
+          cargo build --release --target ${{ matrix.target }} -p bichon-pro --bin bichon-admin
+          # bichon-cli has no Pro flavor; build it from the vendored workspace.
+          cargo build --release --target ${{ matrix.target }} \
+            --manifest-path bichon-vendor/Cargo.toml -p bichon-cli
+
       - name: Strip binaries
         if: matrix.os != 'windows-latest'
         shell: bash
         run: |
           for bin in $BINARIES; do
             strip "target/${{ matrix.target }}/release/${bin}"
+          done
+          # Built only for the Linux Docker targets; absent elsewhere.
+          for tool in bichon-admin bichon-cli; do
+            if [ -f "target/${{ matrix.target }}/release/${tool}" ]; then
+              strip "target/${{ matrix.target }}/release/${tool}"
+            fi
           done
 
       - name: Package (Linux/macOS)
@@ -171,6 +200,26 @@ jobs:
             cp -r third-party-licenses "${stage}/"
             tar -czvf "release/${bin}-${VERSION}-${{ matrix.target }}.tar.gz" -C "${stage}" .
           done
+          ls -lh release
+
+      # Tools consumed by the Docker images (linux gnu only). Shipping them in
+      # the Pro release keeps the Docker workflow independent of the
+      # community release schedule.
+      - name: Package admin / CLI tools (Linux Docker targets)
+        if: matrix.target == 'x86_64-unknown-linux-gnu' || matrix.target == 'aarch64-unknown-linux-gnu'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ inputs.version }}"
+          stage="stage/tools"
+          mkdir -p "${stage}/third-party-licenses"
+          cp "target/${{ matrix.target }}/release/bichon-admin" "${stage}/"
+          cp "target/${{ matrix.target }}/release/bichon-cli" "${stage}/"
+          # The Pro admin binary is another bin of the bichon-pro package, so
+          # the Pro report (whose dependency graph is a superset) covers it.
+          cp third-party-licenses/bichon-pro.txt "${stage}/third-party-licenses/"
+          cp bichon-vendor/third-party-licenses/bichon-cli.txt "${stage}/third-party-licenses/"
+          tar -czvf "release/bichon-tools-${VERSION}-${{ matrix.target }}.tar.gz" -C "${stage}" .
           ls -lh release
 
       - name: Package (Windows)
