@@ -23,8 +23,35 @@ env:
   BINARIES: bichon-pro bichon-enterprise
 
 jobs:
+  # Fail before the matrix builds when the release notes are missing, so a
+  # typo in the version does not burn build minutes across six targets.
+  notes:
+    name: Verify release notes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out release notes (read-only token)
+        uses: actions/checkout@v4
+        with:
+          repository: rustmailer/bichon-pro
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.PRO_READ_TOKEN }}
+          submodules: false
+          persist-credentials: false
+          sparse-checkout: release-notes
+
+      - name: Verify the release notes exist
+        run: test -f "release-notes/${{ inputs.version }}.md"
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes/${{ inputs.version }}.md
+          if-no-files-found: error
+
   build:
     name: Build ${{ matrix.target }}
+    needs: notes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     strategy:
@@ -253,6 +280,13 @@ jobs:
       contents: write
 
     steps:
+      # Verified and uploaded by the `notes` job from the same ref.
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes
+
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -270,8 +304,7 @@ jobs:
         with:
           tag_name: ${{ inputs.version }}
           name: "Bichon Pro / Enterprise ${{ inputs.version }}"
-          body: |
-            Bichon Pro / Enterprise ${{ inputs.version }} release binaries.
+          body_path: release-notes/${{ inputs.version }}.md
           files: artifacts/*
 
   docker:
