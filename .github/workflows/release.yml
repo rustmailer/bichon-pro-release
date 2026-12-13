@@ -48,6 +48,7 @@ jobs:
           name: release-notes
           path: release-notes/${{ inputs.version }}.md
           if-no-files-found: error
+          retention-days: 1
 
   build:
     name: Build ${{ matrix.target }}
@@ -271,6 +272,7 @@ jobs:
             release/*.tar.gz
             release/*.zip
           if-no-files-found: error
+          retention-days: 1
 
   release:
     name: Publish GitHub Release
