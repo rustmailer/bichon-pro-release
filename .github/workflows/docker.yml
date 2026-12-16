@@ -103,6 +103,8 @@ jobs:
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
             --build-arg CRATE_VERSION="${{ inputs.version }}" \
+            --provenance=true \
+            --sbom=true \
             -f docker/Dockerfile.pro \
             -t "rustmailer/bichon-pro:${{ inputs.version }}" \
             -t rustmailer/bichon-pro:latest \
@@ -113,6 +115,8 @@ jobs:
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
             --build-arg CRATE_VERSION="${{ inputs.version }}" \
+            --provenance=true \
+            --sbom=true \
             -f docker/Dockerfile.enterprise \
             -t "rustmailer/bichon-enterprise:${{ inputs.version }}" \
             -t rustmailer/bichon-enterprise:latest \
