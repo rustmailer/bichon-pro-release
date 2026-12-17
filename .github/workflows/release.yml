@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: read
+  security-events: write
 
 concurrency:
   group: release-${{ inputs.version }}
@@ -50,9 +51,214 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  declarations:
+    name: Egress and data declarations
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout private source (read-only token)
+        uses: actions/checkout@v4
+        with:
+          repository: rustmailer/bichon-pro
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.PRO_READ_TOKEN }}
+          submodules: false
+          persist-credentials: false
+
+      - name: Check out bichon-vendor
+        shell: bash
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init bichon-vendor
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Egress allowlist gate
+        run: python -I security/check-egress.py --verbose
+
+      - name: Generated egress.json matches allowlist
+        run: python -I security/gen-egress.py --check
+
+  secrets-and-sast:
+    name: Secrets and static analysis (Gitleaks, Semgrep)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout private source (read-only token)
+        uses: actions/checkout@v4
+        with:
+          repository: rustmailer/bichon-pro
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.PRO_READ_TOKEN }}
+          submodules: false
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check out bichon-vendor
+        shell: bash
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init bichon-vendor
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Semgrep
+        run: python -m pip install --upgrade semgrep
+
+      - name: Record tool version
+        run: semgrep --version | tee semgrep-version.txt
+
+      - name: Scan
+        run: |
+          semgrep scan \
+            --config p/rust \
+            --config p/typescript \
+            --metrics=off \
+            --json \
+            --output semgrep.json \
+            crates bichon-vendor/crates bichon-vendor/web/src
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: semgrep
+          path: |
+            semgrep.json
+            semgrep-version.txt
+          retention-days: 14
+
+  supply-chain:
+    name: Dependencies and policy (Syft, Grype, Trivy, cargo-deny, cargo-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout private source (read-only token)
+        uses: actions/checkout@v4
+        with:
+          repository: rustmailer/bichon-pro
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.PRO_READ_TOKEN }}
+          submodules: false
+          persist-credentials: false
+
+      - name: Check out bichon-vendor
+        shell: bash
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init bichon-vendor
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Record tool versions
+        run: |
+          docker run --rm anchore/syft:latest version | tee tool-versions.txt
+          docker run --rm anchore/grype:latest version | tee -a tool-versions.txt
+          docker run --rm aquasec/trivy:latest --version | tee -a tool-versions.txt
+
+      - name: Generate SBOM (CycloneDX)
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD:/work" anchore/syft:latest \
+            dir:/work -o cyclonedx-json=/work/out/sbom.cdx.json
+
+      - name: Scan SBOM with Grype
+        run: |
+          docker run --rm -v "$PWD:/work" anchore/grype:latest \
+            sbom:/work/out/sbom.cdx.json -o json > out/grype.json || true
+
+      - name: Scan filesystem with Trivy
+        run: |
+          docker run --rm -v "$PWD:/work" aquasec/trivy:latest \
+            fs --exit-code 0 --severity HIGH,CRITICAL \
+            --format json --output /work/out/trivy.json /work
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: supply-chain
+          path: |
+            out/
+            tool-versions.txt
+          retention-days: 14
+
+      - name: cargo-deny
+        continue-on-error: true
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses bans sources advisories
+
+      - name: cargo-audit
+        continue-on-error: true
+        uses: rustsec/audit-check@v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  report:
+    name: Security Verification Report
+    needs: [declarations, secrets-and-sast, supply-chain]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout private source (read-only token)
+        uses: actions/checkout@v4
+        with:
+          repository: rustmailer/bichon-pro
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.PRO_READ_TOKEN }}
+          submodules: false
+          persist-credentials: false
+
+      - name: Check out bichon-vendor
+        shell: bash
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init bichon-vendor
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: inputs
+          pattern: "*"
+          merge-multiple: true
+        continue-on-error: true
+
+      - name: Prepare inputs
+        run: |
+          mkdir -p inputs/out
+          [ -f inputs/out/sbom.cdx.json ] && cp inputs/out/sbom.cdx.json inputs/sbom.cdx.json || true
+          [ -f inputs/out/grype.json ] && cp inputs/out/grype.json inputs/grype.json || true
+          [ -f inputs/out/trivy.json ] && cp inputs/out/trivy.json inputs/trivy.json || true
+          cp security/egress.json inputs/egress-allowlist.json
+          if [ -f security/asvs-5.0.0-matrix.md ]; then cp security/asvs-5.0.0-matrix.md inputs/asvs-matrix.md; fi
+
+      - name: Generate report
+        run: |
+          COMMIT=$(git rev-parse HEAD)
+          python3 -I bichon-vendor/scripts/verification-report.py \
+            --version "${{ inputs.version }}" \
+            --commit "$COMMIT" \
+            --edition pro+enterprise \
+            --inputs inputs --out report
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-verification-report
+          path: report/
+          retention-days: 30
+
   build:
     name: Build ${{ matrix.target }}
-    needs: notes
+    needs: [notes, declarations, secrets-and-sast, supply-chain, report]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     strategy:
@@ -157,6 +363,12 @@ jobs:
       - name: Confirm the embedded UI was built
         run: test -f bichon-vendor/web/dist/index.html
 
+      - name: Download security verification report
+        uses: actions/download-artifact@v4
+        with:
+          name: security-verification-report
+          path: release/security-report
+
       - name: Install Syft (SBOM generator)
         uses: anchore/sbom-action/download-syft@v0
 
@@ -236,6 +448,7 @@ jobs:
             cp "target/${{ matrix.target }}/release/bichon-admin" "${stage}/"
             cp "target/${{ matrix.target }}/release/bichon-cli" "${stage}/"
             cp -r third-party-licenses "${stage}/"
+            cp -r release/security-report "${stage}/security-report"
             sbom="sbom-${bin}-${VERSION}-${{ matrix.target }}.cdx.json"
             syft "dir:${sbom_inputs}" -o "cyclonedx-json=release/${sbom}"
             cp "release/${sbom}" "${stage}/sbom.cdx.json"
@@ -260,6 +473,7 @@ jobs:
           # the Pro report (whose dependency graph is a superset) covers it.
           cp third-party-licenses/bichon-pro.txt "${stage}/third-party-licenses/"
           cp bichon-vendor/third-party-licenses/bichon-cli.txt "${stage}/third-party-licenses/"
+          cp -r release/security-report "${stage}/security-report"
           sbom="sbom-bichon-tools-${VERSION}-${{ matrix.target }}.cdx.json"
           syft "dir:stage/sbom-inputs" -o "cyclonedx-json=release/${sbom}"
           cp "release/${sbom}" "${stage}/sbom.cdx.json"
@@ -287,6 +501,7 @@ jobs:
             Copy-Item "target/${{ matrix.target }}/release/bichon-admin.exe" $stage
             Copy-Item "target/${{ matrix.target }}/release/bichon-cli.exe" $stage
             Copy-Item -Recurse "third-party-licenses" $stage
+            Copy-Item -Recurse "release/security-report" "$stage/security-report"
             $sbom = "release/sbom-$bin-$version-${{ matrix.target }}.cdx.json"
             syft "dir:$sbomInputs" -o "cyclonedx-json=$sbom"
             Copy-Item $sbom "$stage/sbom.cdx.json"
@@ -321,11 +536,19 @@ jobs:
           name: release-notes
           path: release-notes
 
-      - name: Download build artifacts
+      - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
-          path: artifacts
-          merge-multiple: true
+          path: downloaded
+          pattern: "*"
+
+      - name: Collect release assets
+        run: |
+          mkdir -p artifacts
+          find downloaded -type f \( -name "*.tar.gz" -o -name "*.zip" \) -exec cp {} artifacts/ \;
+          find downloaded -type f -name "sbom-*.cdx.json" -exec cp {} artifacts/ \;
+          cp downloaded/security-verification-report/* artifacts/
+          ls -R artifacts
 
       - name: Generate SHA256SUMS
         run: |
@@ -359,6 +582,8 @@ jobs:
             artifacts/*.tar.gz
             artifacts/*.zip
             artifacts/sbom-*.cdx.json
+            artifacts/security-verification-*.html
+            artifacts/security-verification-*.json
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

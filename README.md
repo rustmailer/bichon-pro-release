@@ -13,6 +13,9 @@ Every release attaches:
 - `SHA256SUMS.txt`
 - `sbom-<binary>-<version>-<platform>.cdx.json` — CycloneDX SBOM (also included
   inside each archive as `sbom.cdx.json`)
+- `security-verification-<version>.html` / `.json` — per-release Security
+  Verification Report (developer self-assessment; also included inside each
+  archive under `security-report/`)
 - `SHA256SUMS.txt.sig` / `SHA256SUMS.txt.pem` and a matching `.sig` / `.pem`
   for every SBOM — keyless [cosign](https://github.com/sigstore/cosign)
   signatures tied to the GitHub Actions release workflow identity
