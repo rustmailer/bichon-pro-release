@@ -1,0 +1,117 @@
+name: Desktop macOS test build
+
+# Manual-only test build of Bichon Desktop for macOS x86_64. Builds the .app
+# and .dmg and keeps them as a short-lived workflow artifact; nothing is
+# published to a GitHub Release. Does not touch release.yml or docker.yml.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Commit SHA or branch in rustmailer/bichon-pro'
+        required: true
+        default: 'main'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-test-${{ inputs.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  TARGET: x86_64-apple-darwin
+
+jobs:
+  build-desktop:
+    name: Build bichon-desktop (${{ env.TARGET }})
+    runs-on: macos-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout private source (read-only token)
+        uses: actions/checkout@v4
+        with:
+          repository: rustmailer/bichon-pro
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.PRO_READ_TOKEN }}
+          submodules: false
+          persist-credentials: false
+
+      # bichon-vendor is public; bichon-website is not needed.
+      - name: Check out bichon-vendor
+        shell: bash
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init bichon-vendor
+          git -C bichon-vendor log -1 --oneline
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-test-${{ env.TARGET }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.18.3
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: bichon-vendor/web/pnpm-lock.yaml
+
+      - name: Build frontend
+        shell: bash
+        working-directory: bichon-vendor/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Confirm the embedded UI was built
+        run: test -f bichon-vendor/web/dist/index.html
+
+      - name: Pin build timestamp
+        shell: bash
+        run: echo "BICHON_BUILD_TIMESTAMP=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
+
+      # Test build: skip the slow workspace release LTO/codegen-units=1 settings.
+      - name: Build bichon-desktop
+        shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+        run: cargo build --release --target ${{ env.TARGET }} -p bichon-desktop
+
+      - name: Package .app and .dmg (unsigned)
+        shell: bash
+        env:
+          SKIP_BUILD: '1'
+          TARGET: ${{ env.TARGET }}
+        run: bash crates/bichon-desktop/packaging/macos/build-dmg.sh
+
+      - name: Collect artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp target/macos/BichonDesktop-*-"${TARGET}".dmg out/
+          ls -lh out
+          shasum -a 256 out/*.dmg
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bichon-desktop-${{ env.TARGET }}
+          path: out/*.dmg
+          if-no-files-found: error
+          # upload-artifact's minimum is 1 day; delete the artifact/run from the
+          # Actions page as soon as the dmg has been downloaded.
+          retention-days: 1
