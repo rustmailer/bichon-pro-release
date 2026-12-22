@@ -256,9 +256,66 @@ jobs:
           path: report/
           retention-days: 30
 
+  # One SBOM per edition, generated from the merged Pro + vendor lockfiles
+  # rather than once per target: the dependency graph is platform-independent,
+  # and scanning the lockfile alone keeps runner paths and build binaries out.
+  sbom:
+    name: Release SBOMs
+    needs: [notes]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out release scripts
+        uses: actions/checkout@v4
+        with:
+          path: release-tools
+          persist-credentials: false
+
+      - name: Checkout private source (read-only token)
+        uses: actions/checkout@v4
+        with:
+          repository: rustmailer/bichon-pro
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.PRO_READ_TOKEN }}
+          submodules: false
+          persist-credentials: false
+          path: source
+
+      - name: Check out bichon-vendor
+        shell: bash
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git -C source submodule update --init bichon-vendor
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Syft (SBOM generator)
+        uses: anchore/sbom-action/download-syft@v0
+
+      - name: Generate per-edition SBOMs
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git -C source show -s --format=%ct HEAD)"
+          python3 -I release-tools/.github/scripts/generate_release_sbom.py \
+            --lock source/Cargo.lock \
+            --lock source/bichon-vendor/Cargo.lock \
+            --version "${{ inputs.version }}" \
+            --out-dir release-sbom
+          ls -lh release-sbom
+
+      - name: Upload SBOMs
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-sbom
+          path: release-sbom/
+          if-no-files-found: error
+          retention-days: 1
+
   build:
     name: Build ${{ matrix.target }}
-    needs: [notes, declarations, secrets-and-sast, supply-chain, report]
+    needs: [notes, declarations, secrets-and-sast, supply-chain, report, sbom]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     strategy:
@@ -369,8 +426,11 @@ jobs:
           name: security-verification-report
           path: release/security-report
 
-      - name: Install Syft (SBOM generator)
-        uses: anchore/sbom-action/download-syft@v0
+      - name: Download release SBOMs
+        uses: actions/download-artifact@v4
+        with:
+          name: release-sbom
+          path: release/sbom
 
       - name: Pin build timestamp
         shell: bash
@@ -432,15 +492,6 @@ jobs:
           set -euo pipefail
           VERSION="${{ inputs.version }}"
           mkdir -p release
-          # Rust binaries do not carry their crate list; give Syft the two
-          # Cargo.lock files so the SBOM actually enumerates the dependency graph.
-          sbom_inputs="stage/sbom-inputs"
-          mkdir -p "${sbom_inputs}/pro" "${sbom_inputs}/vendor"
-          cp Cargo.lock "${sbom_inputs}/pro/Cargo.lock"
-          cp bichon-vendor/Cargo.lock "${sbom_inputs}/vendor/Cargo.lock"
-          for binary in $BINARIES bichon-admin bichon-cli; do
-            cp "target/${{ matrix.target }}/release/${binary}" "${sbom_inputs}/"
-          done
           for bin in $BINARIES; do
             stage="stage/${bin}"
             mkdir -p "${stage}"
@@ -449,9 +500,7 @@ jobs:
             cp "target/${{ matrix.target }}/release/bichon-cli" "${stage}/"
             cp -r third-party-licenses "${stage}/"
             cp -r release/security-report "${stage}/security-report"
-            sbom="sbom-${bin}-${VERSION}-${{ matrix.target }}.cdx.json"
-            syft "dir:${sbom_inputs}" -o "cyclonedx-json=release/${sbom}"
-            cp "release/${sbom}" "${stage}/sbom.cdx.json"
+            cp "release/sbom/sbom-${bin}-${VERSION}.cdx.json" "${stage}/sbom.cdx.json"
             tar -czvf "release/${bin}-${VERSION}-${{ matrix.target }}.tar.gz" -C "${stage}" .
           done
           ls -lh release
@@ -471,12 +520,10 @@ jobs:
           cp "target/${{ matrix.target }}/release/bichon-cli" "${stage}/"
           # The Pro admin binary is another bin of the bichon-pro package, so
           # the Pro report (whose dependency graph is a superset) covers it.
-          cp third-party-licenses/bichon-pro.txt "${stage}/third-party-licenses/"
+          cp third-party-licenses/bichon-pro.txt "$stage/third-party-licenses/"
           cp bichon-vendor/third-party-licenses/bichon-cli.txt "${stage}/third-party-licenses/"
           cp -r release/security-report "${stage}/security-report"
-          sbom="sbom-bichon-tools-${VERSION}-${{ matrix.target }}.cdx.json"
-          syft "dir:stage/sbom-inputs" -o "cyclonedx-json=release/${sbom}"
-          cp "release/${sbom}" "${stage}/sbom.cdx.json"
+          cp "release/sbom/sbom-bichon-tools-${VERSION}.cdx.json" "${stage}/sbom.cdx.json"
           tar -czvf "release/bichon-tools-${VERSION}-${{ matrix.target }}.tar.gz" -C "${stage}" .
           ls -lh release
 
@@ -486,14 +533,6 @@ jobs:
         run: |
           $version = "${{ inputs.version }}"
           New-Item -ItemType Directory -Force -Path release | Out-Null
-          $sbomInputs = "stage/sbom-inputs"
-          New-Item -ItemType Directory -Force -Path "$sbomInputs/pro" | Out-Null
-          New-Item -ItemType Directory -Force -Path "$sbomInputs/vendor" | Out-Null
-          Copy-Item Cargo.lock "$sbomInputs/pro/Cargo.lock"
-          Copy-Item bichon-vendor/Cargo.lock "$sbomInputs/vendor/Cargo.lock"
-          foreach ($binary in ($env:BINARIES -split '\s+') + @("bichon-admin", "bichon-cli")) {
-            Copy-Item "target/${{ matrix.target }}/release/$binary.exe" $sbomInputs
-          }
           foreach ($bin in $env:BINARIES -split '\s+') {
             $stage = "stage/$bin"
             New-Item -ItemType Directory -Force -Path $stage | Out-Null
@@ -502,9 +541,7 @@ jobs:
             Copy-Item "target/${{ matrix.target }}/release/bichon-cli.exe" $stage
             Copy-Item -Recurse "third-party-licenses" $stage
             Copy-Item -Recurse "release/security-report" "$stage/security-report"
-            $sbom = "release/sbom-$bin-$version-${{ matrix.target }}.cdx.json"
-            syft "dir:$sbomInputs" -o "cyclonedx-json=$sbom"
-            Copy-Item $sbom "$stage/sbom.cdx.json"
+            Copy-Item "release/sbom/sbom-$bin-$version.cdx.json" "$stage/sbom.cdx.json"
             Compress-Archive -Path "$stage/*" -DestinationPath "release/$bin-$version-${{ matrix.target }}.zip" -Force
           }
 
@@ -515,7 +552,6 @@ jobs:
           path: |
             release/*.tar.gz
             release/*.zip
-            release/sbom-*.cdx.json
           if-no-files-found: error
           retention-days: 1
 
@@ -546,8 +582,6 @@ jobs:
         run: |
           mkdir -p artifacts
           find downloaded -type f \( -name "*.tar.gz" -o -name "*.zip" \) -exec cp {} artifacts/ \;
-          find downloaded -type f -name "sbom-*.cdx.json" -exec cp {} artifacts/ \;
-          cp downloaded/security-verification-report/* artifacts/
           ls -R artifacts
 
       - name: Generate SHA256SUMS
@@ -559,20 +593,16 @@ jobs:
       - name: Install cosign (keyless signing via GitHub OIDC)
         uses: sigstore/cosign-installer@v3
 
-      - name: Sign SHA256SUMS and SBOMs (keyless)
+      # SHA256SUMS.txt covers every published archive; one standard sigstore
+      # bundle signs that list instead of per-file .sig/.pem pairs.
+      - name: Sign SHA256SUMS (keyless)
         shell: bash
         run: |
           set -euo pipefail
           cd artifacts
-          cosign sign-blob --yes SHA256SUMS.txt \
-            --output-signature SHA256SUMS.txt.sig \
-            --output-certificate SHA256SUMS.txt.pem
-          for f in sbom-*.cdx.json; do
-            [ -e "$f" ] || continue
-            cosign sign-blob --yes "$f" \
-              --output-signature "$f.sig" \
-              --output-certificate "$f.pem"
-          done
+          cosign sign-blob --yes \
+            --bundle SHA256SUMS.txt.sigstore.json \
+            SHA256SUMS.txt
           ls -la
 
       - name: Attest build provenance (SLSA)
@@ -581,9 +611,7 @@ jobs:
           subject-path: |
             artifacts/*.tar.gz
             artifacts/*.zip
-            artifacts/sbom-*.cdx.json
-            artifacts/security-verification-*.html
-            artifacts/security-verification-*.json
+            artifacts/SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

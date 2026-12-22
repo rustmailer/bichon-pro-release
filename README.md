@@ -10,15 +10,15 @@ Every release attaches:
 - `bichon-pro-<version>-<platform>.tar.gz` / `.zip` — includes `bichon-pro`, `bichon-admin` and `bichon-cli`
 - `bichon-enterprise-<version>-<platform>.tar.gz` / `.zip` — includes `bichon-enterprise`, `bichon-admin` and `bichon-cli`
 - `bichon-tools-<version>-<platform>.tar.gz` — the Linux admin/CLI tools used by the Docker images
-- `SHA256SUMS.txt`
-- `sbom-<binary>-<version>-<platform>.cdx.json` — CycloneDX SBOM (also included
-  inside each archive as `sbom.cdx.json`)
-- `security-verification-<version>.html` / `.json` — per-release Security
-  Verification Report (developer self-assessment; also included inside each
-  archive under `security-report/`)
-- `SHA256SUMS.txt.sig` / `SHA256SUMS.txt.pem` and a matching `.sig` / `.pem`
-  for every SBOM — keyless [cosign](https://github.com/sigstore/cosign)
-  signatures tied to the GitHub Actions release workflow identity
+- `SHA256SUMS.txt` — SHA-256 checksums of every published archive
+- `SHA256SUMS.txt.sigstore.json` — keyless [cosign](https://github.com/sigstore/cosign)
+  signature bundle for `SHA256SUMS.txt`, tied to the GitHub Actions release
+  workflow identity
+
+Each archive also bundles its own `sbom.cdx.json` (CycloneDX SBOM, generated
+once per edition and identical across platforms) and
+`security-report/security-verification-<version>.{html,json}` (per-release
+Security Verification Report, developer self-assessment).
 
 Platforms: Linux x86_64 (glibc and musl), Linux aarch64, macOS x86_64 / aarch64 and
 Windows x86_64.
@@ -29,16 +29,15 @@ Verify the download before running it:
 # Linux / macOS
 sha256sum -c SHA256SUMS.txt
 
-# Verify the keyless signature on SHA256SUMS.txt
+# Verify the keyless signature bundle on SHA256SUMS.txt
 cosign verify-blob SHA256SUMS.txt \
-  --signature SHA256SUMS.txt.sig \
-  --certificate SHA256SUMS.txt.pem \
+  --bundle SHA256SUMS.txt.sigstore.json \
   --certificate-identity-regexp '^https://github.com/rustmailer/bichon-pro-release/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 Build provenance attestations (SLSA) are published via GitHub's attestation API
-for each archive and SBOM:
+for each archive and for `SHA256SUMS.txt`:
 
 ```bash
 gh attestation verify bichon-pro-<version>-x86_64-unknown-linux-gnu.tar.gz \
