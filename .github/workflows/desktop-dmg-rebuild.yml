@@ -1,11 +1,13 @@
 name: Repack Bichon Desktop macOS DMG
 
 # Recovery tool: repack only the two macOS Desktop DMGs of an already-published
-# release (same .app, plus the missing /Applications symlink), then replace
-# them on the release together with a recomputed SHA256SUMS.txt, its keyless
-# cosign signature and fresh SLSA provenance attestations. Nothing is compiled
-# and nothing else in the release is touched (Linux/Windows archives, MSI,
-# SBOM, Docker images stay as they are — this workflow never calls docker.yml).
+# release (same .app, plus the missing /Applications symlink and a fresh
+# ad-hoc code signature after the CI `strip` invalidated the linker's one),
+# then replace them on the release together with a recomputed SHA256SUMS.txt,
+# its keyless cosign signature and fresh SLSA provenance attestations. Nothing
+# is compiled and nothing else in the release is touched (Linux/Windows
+# archives, MSI, SBOM, Docker images stay as they are — this workflow never
+# calls docker.yml).
 #
 # Run it from Actions → "Repack Bichon Desktop macOS DMG" with:
 #   version  the published release version (e.g. 2.5.0)
@@ -65,6 +67,13 @@ jobs:
             old_plist_hash="$(shasum -a 256 "$mnt/Bichon Desktop.app/Contents/Info.plist" | awk '{print $1}')"
 
             ditto "$mnt/Bichon Desktop.app" "$stage/Bichon Desktop.app"
+            staged_bin_hash="$(shasum -a 256 "$stage/Bichon Desktop.app/Contents/MacOS/bichon-desktop" | awk '{print $1}')"
+            test "$staged_bin_hash" = "$old_bin_hash"
+
+            # The CI build runs `strip` after linking, which invalidates the
+            # linker's ad-hoc signature; Gatekeeper then reports the app as
+            # "damaged". Re-sign the bundle ad-hoc so it has a valid signature.
+            codesign --force --deep --sign - "$stage/Bichon Desktop.app"
             ln -s /Applications "$stage/Applications"
             hdiutil detach "$mnt"
             rmdir "$mnt"
@@ -79,10 +88,11 @@ jobs:
             test -d "$mnt2/Bichon Desktop.app"
             test -L "$mnt2/Applications"
             test "$(readlink "$mnt2/Applications")" = "/Applications"
-            new_bin_hash="$(shasum -a 256 "$mnt2/Bichon Desktop.app/Contents/MacOS/bichon-desktop" | awk '{print $1}')"
             new_plist_hash="$(shasum -a 256 "$mnt2/Bichon Desktop.app/Contents/Info.plist" | awk '{print $1}')"
-            test "$old_bin_hash" = "$new_bin_hash"
             test "$old_plist_hash" = "$new_plist_hash"
+            codesign --verify --deep --strict --verbose=2 "$mnt2/Bichon Desktop.app"
+            codesign -dv "$mnt2/Bichon Desktop.app" 2>&1 | grep -E "Identifier|Signature|Format"
+            codesign -dv "$mnt2/Bichon Desktop.app" 2>&1 | grep -q "Identifier=com.rustmailer.bichon-desktop"
             ls -la "$mnt2"
             hdiutil detach "$mnt2"
             rmdir "$mnt2"
