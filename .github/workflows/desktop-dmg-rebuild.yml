@@ -1,0 +1,144 @@
+name: Repack Bichon Desktop macOS DMG
+
+# Recovery tool: repack only the two macOS Desktop DMGs of an already-published
+# release (same .app, plus the missing /Applications symlink), then replace
+# them on the release together with a recomputed SHA256SUMS.txt, its keyless
+# cosign signature and fresh SLSA provenance attestations. Nothing is compiled
+# and nothing else in the release is touched (Linux/Windows archives, MSI,
+# SBOM, Docker images stay as they are — this workflow never calls docker.yml).
+#
+# Run it from Actions → "Repack Bichon Desktop macOS DMG" with:
+#   version  the published release version (e.g. 2.5.0)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Published release version whose DMG assets to repack (e.g. 2.5.0)'
+        required: true
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: desktop-dmg-repack-${{ inputs.version }}
+  cancel-in-progress: true
+
+jobs:
+  repack:
+    name: Repack DMGs and replace release assets
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Download current release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts rebuilt
+          gh release download "${{ inputs.version }}" \
+            --repo "${{ github.repository }}" \
+            --dir artifacts \
+            --clobber
+          ls -la artifacts
+
+      - name: Repack DMGs with the Applications symlink
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            name="BichonDesktop-${{ inputs.version }}-${target}.dmg"
+            old="artifacts/${name}"
+            new="rebuilt/${name}"
+            test -f "$old"
+            echo "::group::Repack ${name}"
+
+            mnt="$(mktemp -d)"
+            stage="$(mktemp -d)"
+            trap 'hdiutil detach "$mnt" >/dev/null 2>&1 || true; rm -rf "$stage"' EXIT
+
+            hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$old"
+            test -d "$mnt/Bichon Desktop.app"
+            old_bin_hash="$(shasum -a 256 "$mnt/Bichon Desktop.app/Contents/MacOS/bichon-desktop" | awk '{print $1}')"
+            old_plist_hash="$(shasum -a 256 "$mnt/Bichon Desktop.app/Contents/Info.plist" | awk '{print $1}')"
+
+            ditto "$mnt/Bichon Desktop.app" "$stage/Bichon Desktop.app"
+            ln -s /Applications "$stage/Applications"
+            hdiutil detach "$mnt"
+            rmdir "$mnt"
+
+            hdiutil create -volname "Bichon Desktop" -srcfolder "$stage" -ov -format UDZO "$new"
+            rm -rf "$stage"
+
+            # Verify the repacked image: symlink present, payload byte-identical.
+            mnt2="$(mktemp -d)"
+            trap 'hdiutil detach "$mnt2" >/dev/null 2>&1 || true; hdiutil detach "$mnt" >/dev/null 2>&1 || true' EXIT
+            hdiutil attach -nobrowse -readonly -mountpoint "$mnt2" "$new"
+            test -d "$mnt2/Bichon Desktop.app"
+            test -L "$mnt2/Applications"
+            test "$(readlink "$mnt2/Applications")" = "/Applications"
+            new_bin_hash="$(shasum -a 256 "$mnt2/Bichon Desktop.app/Contents/MacOS/bichon-desktop" | awk '{print $1}')"
+            new_plist_hash="$(shasum -a 256 "$mnt2/Bichon Desktop.app/Contents/Info.plist" | awk '{print $1}')"
+            test "$old_bin_hash" = "$new_bin_hash"
+            test "$old_plist_hash" = "$new_plist_hash"
+            ls -la "$mnt2"
+            hdiutil detach "$mnt2"
+            rmdir "$mnt2"
+            trap - EXIT
+
+            cp "$new" "$old"
+            shasum -a 256 "$old"
+            echo "::endgroup::"
+          done
+
+      - name: Swap in repacked DMGs and regenerate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The stale checksum list and its signature must not be hashed into
+          # the new list; a fresh cosign bundle is created below.
+          rm -f artifacts/SHA256SUMS.txt artifacts/SHA256SUMS.txt.sigstore.json
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Install cosign (keyless signing via GitHub OIDC)
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign SHA256SUMS (keyless)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd artifacts
+          cosign sign-blob --yes \
+            --bundle SHA256SUMS.txt.sigstore.json \
+            SHA256SUMS.txt
+          cosign verify-blob \
+            --bundle SHA256SUMS.txt.sigstore.json \
+            --certificate-identity-regexp "^https://github.com/${{ github.repository }}/" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            SHA256SUMS.txt
+
+      # The repacked DMGs and the checksum list get fresh attestations bound to
+      # this workflow run; untouched assets keep their original ones.
+      - name: Attest build provenance (replaced assets)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            artifacts/BichonDesktop-${{ inputs.version }}-*.dmg
+            artifacts/SHA256SUMS.txt
+
+      - name: Upload replaced assets to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release upload "${{ inputs.version }}" \
+            artifacts/BichonDesktop-${{ inputs.version }}-*.dmg \
+            artifacts/SHA256SUMS.txt \
+            artifacts/SHA256SUMS.txt.sigstore.json \
+            --clobber \
+            --repo "${{ github.repository }}"
