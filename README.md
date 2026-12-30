@@ -1,6 +1,6 @@
-# Bichon Pro / Enterprise releases
+# Bichon Pro / Enterprise / Desktop releases
 
-This repository hosts the release binaries for **Bichon Pro** and **Bichon Enterprise**.
+This repository hosts the release binaries for **Bichon Pro**, **Bichon Enterprise** and **Bichon Desktop**.
 The source code is private; only build artifacts and checksums are published here.
 
 ## Downloads
@@ -10,6 +10,9 @@ Every release attaches:
 - `bichon-pro-<version>-<platform>.tar.gz` / `.zip` — includes `bichon-pro`, `bichon-admin` and `bichon-cli`
 - `bichon-enterprise-<version>-<platform>.tar.gz` / `.zip` — includes `bichon-enterprise`, `bichon-admin` and `bichon-cli`
 - `bichon-tools-<version>-<platform>.tar.gz` — the Linux admin/CLI tools used by the Docker images
+- `BichonDesktop-<version>-x86_64-apple-darwin.dmg` / `BichonDesktop-<version>-aarch64-apple-darwin.dmg` — Bichon Desktop for macOS
+- `BichonDesktop-<version>-x64.msi` — Bichon Desktop for Windows x64
+- `sbom-bichon-desktop-<version>.cdx.json` — CycloneDX SBOM for Bichon Desktop
 - `SHA256SUMS.txt` — SHA-256 checksums of every published archive
 - `SHA256SUMS.txt.sigstore.json` — keyless [cosign](https://github.com/sigstore/cosign)
   signature bundle for `SHA256SUMS.txt`, tied to the GitHub Actions release
@@ -21,7 +24,8 @@ once per edition and identical across platforms) and
 Security Verification Report, developer self-assessment).
 
 Platforms: Linux x86_64 (glibc and musl), Linux aarch64, macOS x86_64 / aarch64 and
-Windows x86_64.
+Windows x86_64. Bichon Desktop is published for macOS x86_64 / aarch64 and
+Windows x86_64 only (the Docker images contain only the server editions).
 
 Verify the download before running it:
 

@@ -245,7 +245,7 @@ jobs:
           python3 -I bichon-vendor/scripts/verification-report.py \
             --version "${{ inputs.version }}" \
             --commit "$COMMIT" \
-            --edition pro+enterprise \
+            --edition pro+enterprise+desktop \
             --inputs inputs --out report
 
       - name: Upload report
@@ -302,6 +302,10 @@ jobs:
             --lock source/Cargo.lock \
             --lock source/bichon-vendor/Cargo.lock \
             --version "${{ inputs.version }}" \
+            --edition bichon-pro \
+            --edition bichon-enterprise \
+            --edition bichon-tools \
+            --edition bichon-desktop \
             --out-dir release-sbom
           ls -lh release-sbom
 
@@ -326,26 +330,32 @@ jobs:
             os: ubuntu-24.04
             musl: false
             lto: true
+            desktop: false
           - target: x86_64-unknown-linux-musl
             os: ubuntu-24.04
             musl: true
             lto: true
+            desktop: false
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
             musl: false
             lto: thin
+            desktop: false
           - target: x86_64-apple-darwin
             os: macos-latest
             musl: false
             lto: true
+            desktop: true
           - target: aarch64-apple-darwin
             os: macos-latest
             musl: false
             lto: true
+            desktop: true
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             musl: false
             lto: true
+            desktop: true
 
     steps:
       - name: Checkout private source (read-only token)
@@ -455,6 +465,16 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto }}
         run: cargo build --release --target ${{ matrix.target }} -p bichon-pro-server --bins
 
+      # Bichon Desktop is a Windows/macOS GUI product (same workspace, own
+      # binary); Linux targets do not build it and the Docker images never
+      # include it.
+      - name: Build bichon-desktop
+        if: matrix.desktop
+        shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto }}
+        run: cargo build --release --target ${{ matrix.target }} -p bichon-desktop
+
       # The Docker images ship administrative tools next to the server. Build
       # them here, from this same checkout, so a release never depends on the
       # community release of the same version existing first.
@@ -485,6 +505,11 @@ jobs:
             strip "target/${{ matrix.target }}/release/${tool}"
           done
 
+      - name: Strip bichon-desktop
+        if: matrix.desktop && matrix.os != 'windows-latest'
+        shell: bash
+        run: strip "target/${{ matrix.target }}/release/bichon-desktop"
+
       - name: Package (Linux/macOS)
         if: matrix.os != 'windows-latest'
         shell: bash
@@ -503,6 +528,22 @@ jobs:
             cp "release/sbom/sbom-${bin}-${VERSION}.cdx.json" "${stage}/sbom.cdx.json"
             tar -czvf "release/${bin}-${VERSION}-${{ matrix.target }}.tar.gz" -C "${stage}" .
           done
+          ls -lh release
+
+      # Bichon Desktop macOS installer (.app + dmg). Uses the binary built
+      # above; unsigned unless CODESIGN_IDENTITY / NOTARY_PROFILE are wired to
+      # repository secrets later.
+      - name: Package Bichon Desktop (macOS)
+        if: matrix.desktop && matrix.os == 'macos-latest'
+        shell: bash
+        env:
+          SKIP_BUILD: '1'
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bash crates/bichon-desktop/packaging/macos/build-dmg.sh
+          mkdir -p release
+          cp "target/macos/BichonDesktop-${{ inputs.version }}-${{ matrix.target }}.dmg" release/
           ls -lh release
 
       # Tools consumed by the Docker images (linux gnu only). Shipping them in
@@ -545,6 +586,35 @@ jobs:
             Compress-Archive -Path "$stage/*" -DestinationPath "release/$bin-$version-${{ matrix.target }}.zip" -Force
           }
 
+      # Bichon Desktop Windows installer (per-user MSI with WebView2
+      # bootstrapper). The MSI script reads the host target directory, so
+      # stage the target-triple build output where it expects it.
+      - name: Ensure WiX Toolset v3
+        if: matrix.desktop && matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $candidates = @(
+            'C:\Program Files (x86)\WiX Toolset v3.14\bin\candle.exe',
+            'C:\Program Files (x86)\WiX Toolset v3.11\bin\candle.exe',
+            'C:\Program Files\WiX Toolset v3.14\bin\candle.exe',
+            'C:\Program Files\WiX Toolset v3.11\bin\candle.exe'
+          )
+          $installed = ($candidates | Where-Object { Test-Path $_ }).Count -gt 0
+          if (-not $installed -and -not (Get-Command candle.exe -ErrorAction SilentlyContinue)) {
+            choco install wixtoolset -y --no-progress
+          }
+
+      - name: Package Bichon Desktop (Windows MSI)
+        if: matrix.desktop && matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path target/release | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/bichon-desktop.exe" "target/release/bichon-desktop.exe" -Force
+          pwsh -File crates/bichon-desktop/packaging/windows/build-msi.ps1 -SkipBuild -Version "${{ inputs.version }}"
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          Copy-Item "target/release/BichonDesktop-${{ inputs.version }}-x64.msi" "release/" -Force
+          Get-FileHash "release/BichonDesktop-${{ inputs.version }}-x64.msi" -Algorithm SHA256
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
@@ -552,6 +622,8 @@ jobs:
           path: |
             release/*.tar.gz
             release/*.zip
+            release/*.dmg
+            release/*.msi
           if-no-files-found: error
           retention-days: 1
 
@@ -581,7 +653,7 @@ jobs:
       - name: Collect release assets
         run: |
           mkdir -p artifacts
-          find downloaded -type f \( -name "*.tar.gz" -o -name "*.zip" \) -exec cp {} artifacts/ \;
+          find downloaded -type f \( -name "*.tar.gz" -o -name "*.zip" -o -name "*.dmg" -o -name "*.msi" -o -name "sbom-bichon-desktop-*.cdx.json" \) -exec cp {} artifacts/ \;
           ls -R artifacts
 
       - name: Generate SHA256SUMS
@@ -611,13 +683,16 @@ jobs:
           subject-path: |
             artifacts/*.tar.gz
             artifacts/*.zip
+            artifacts/*.dmg
+            artifacts/*.msi
+            artifacts/sbom-bichon-desktop-*.cdx.json
             artifacts/SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.version }}
-          name: "Bichon Pro / Enterprise ${{ inputs.version }}"
+          name: "Bichon Pro / Enterprise / Desktop ${{ inputs.version }}"
           body_path: release-notes/${{ inputs.version }}.md
           files: artifacts/*
 
